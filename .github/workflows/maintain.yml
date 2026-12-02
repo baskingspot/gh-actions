@@ -199,8 +199,6 @@ jobs:
           ./scripts/update-toolchain-data.sh
           echo "The Zig releases, the ZLS pairing, and the program versions, refreshed from their publishers. The toolchain verifies signatures at fetch time, so a stale or wrong hash fails a build rather than a checkout." > "${RUNNER_TEMP}/body.md"
           echo "zig-toolchain: update the release data" > "${RUNNER_TEMP}/headline.txt"
-        env:
-          GITHUB_TOKEN: ${{ steps.token-flake.outputs.token }}
 
       - name: Check for changes
         id: changed
