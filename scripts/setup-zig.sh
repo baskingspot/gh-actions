@@ -11,7 +11,13 @@
 # by sha256.
 #
 # VERSION may be empty, in which case build.zig.zon's minimum_zig_version is
-# used. There is no `latest`: a CI run should name the compiler it tests.
+# used. A floor names a release line, and the newest patch in that line is what
+# gets installed, the same rule the Nix toolchain module follows: a patch never
+# adds API, so moving the patch is the safe direction. A floor that names one
+# particular build, such as 0.17.0-dev.1234+abc, is installed as given. An
+# explicit VERSION is always exactly that version, so a repo can still test the
+# floor it promises its consumers. There is no `latest`: a CI run should name a
+# compiler line.
 
 set -euo pipefail
 
@@ -25,16 +31,76 @@ die() {
 	exit 1
 }
 
-# The version to install: the argument, else build.zig.zon.
-solve_version() {
-	local version=${1:-} found
-	if [ -z "${version}" ]; then
-		[ -f build.zig.zon ] || die 'no version given and no build.zig.zon'
-		found=$(sed -n 's/^[[:space:]]*\.minimum_zig_version[[:space:]]*=[[:space:]]*"\([^"]*\)".*$/\1/p' build.zig.zon)
-		version=${found%%$'\n'*}
+# The floor build.zig.zon promises its consumers. It is a promise, not the
+# version to install: see resolve_line.
+zon_floor() {
+	local found
+	[ -f build.zig.zon ] || die 'no version given and no build.zig.zon'
+	found=$(sed -n 's/^[[:space:]]*\.minimum_zig_version[[:space:]]*=[[:space:]]*"\([^"]*\)".*$/\1/p' build.zig.zon)
+	found=${found%%$'\n'*}
+	[ -n "${found}" ] || die 'build.zig.zon has no minimum_zig_version'
+	printf '%s' "${found}"
+}
+
+# ziglang.org's download index, whose top-level keys are the release list.
+# Metadata, not a compiler, so it gets a shorter timeout than a tarball.
+zig_index() {
+	curl -fsSL --retry 2 --retry-delay 2 --connect-timeout 20 --max-time 60 \
+		'https://ziglang.org/download/index.json'
+}
+
+# The newest release in a release line, read from the index on stdin. A version
+# key is the only place a quoted 0.17.1 is followed by a colon: inside a URL the
+# version is followed by a slash or a dash, so a tarball name cannot match.
+newest_in_line() { # floor
+	awk -v floor="$1" '
+		function newer(a, b,   x, y, i) {
+			split(a, x, ".")
+			split(b, y, ".")
+			for (i = 1; i <= 3; i++) {
+				if ((x[i] + 0) > (y[i] + 0)) return 1
+				if ((x[i] + 0) < (y[i] + 0)) return 0
+			}
+			return 0
+		}
+		BEGIN { split(floor, want, ".") }
+		{
+			rest = $0
+			while (match(rest, /"[0-9]+\.[0-9]+\.[0-9]+":/)) {
+				v = substr(rest, RSTART + 1, RLENGTH - 3)
+				rest = substr(rest, RSTART + RLENGTH)
+				n = split(v, have, ".")
+				if (n == 3 && (have[1] + 0) == (want[1] + 0) && (have[2] + 0) == (want[2] + 0)) {
+					if (best == "" || newer(v, best)) best = v
+				}
+			}
+		}
+		END { if (best != "") printf "%s", best }'
+}
+
+# The newest patch in the floor's release line. The index is the only network
+# call here, and it is optional: when it will not answer, the floor is what the
+# file literally asks for, so that is what gets installed. A floor naming one
+# build is left alone, and so is a floor newer than anything the index knows,
+# which would otherwise be a quiet downgrade.
+resolve_line() { # floor
+	local floor=$1 newest
+	case ${floor} in
+	*-dev.*)
+		printf '%s' "${floor}"
+		return 0
+		;;
+	esac
+	newest=$(zig_index 2>/dev/null | newest_in_line "${floor}") || newest=''
+	if [ -z "${newest}" ] || ! at_least "${newest}" "${floor}"; then
+		printf '%s' "${floor}"
+		return 0
 	fi
-	[ -n "${version}" ] || die 'build.zig.zon has no minimum_zig_version'
-	printf '%s' "${version}"
+	if [ "${newest}" != "${floor}" ]; then
+		printf 'setup-zig: build.zig.zon asks for %s or newer; installing %s from the %s line\n' \
+			"${floor}" "${newest}" "${newest%.*}" >&2
+	fi
+	printf '%s' "${newest}"
 }
 
 # The machine and system as Zig names them: "aarch64 linux".
@@ -165,7 +231,11 @@ download() { # filename version destination
 
 main() {
 	local version arch os filename dest work minisign_meta url sum member archive minisign out comment
-	version=$(solve_version "${1:-}")
+	if [ -n "${1:-}" ]; then
+		version=$1
+	else
+		version=$(resolve_line "$(zon_floor)")
+	fi
 	read -r arch os < <(solve_platform)
 	filename=$(solve_filename "${version}" "${arch}" "${os}")
 	dest="${RUNNER_TOOL_CACHE:-${HOME}/.cache/baskingspot/zig}/${version}/${arch}-${os}"

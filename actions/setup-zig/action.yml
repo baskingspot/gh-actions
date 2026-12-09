@@ -2,9 +2,9 @@ name: Install Zig
 description: Install a Zig compiler from zig.baskingspot.dev, with the Zig Software Foundation's signature verified.
 inputs:
   version:
-    description: The Zig version, such as 0.16.0. Empty reads minimum_zig_version from build.zig.zon.
+    description: The Zig version, such as 0.16.0. Installed exactly. Empty reads minimum_zig_version from build.zig.zon, which is a floor, and installs the newest patch in that release line.
     required: false
-    default: ''
+    default: ""
 runs:
   using: composite
   steps:

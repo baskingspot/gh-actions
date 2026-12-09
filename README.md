@@ -115,7 +115,7 @@ Pin the call by commit SHA. The maintenance job moves the pin when this repo cha
 
 It downloads from `zig.baskingspot.dev`, the org's pull-through cache in front of the Zig community mirrors, and checks the Zig Software Foundation's minisign signature before it unpacks anything. The signature's trusted comment must name the requested tarball, so an upstream cannot swap in another build.
 
-`version` may be empty when the checkout has a `build.zig.zon` with `minimum_zig_version`. There is no `latest`: CI should name the compiler it tests. The minisign binary is the upstream static release, pinned by sha256. macOS is arm64 only, because upstream publishes no Intel build.
+`version` may be empty when the checkout has a `build.zig.zon` with `minimum_zig_version`. That value is a floor it promises its consumers, not the version to install, so the newest patch in its release line is installed: a floor of `0.17.0` gets 0.17.1, the same rule the Nix devshells apply. A patch never adds API, so moving it cannot break the build. An explicit `version` installs exactly that version, which is how a repo tests the floor it promises. A floor that names one build, such as `0.17.0-dev.1234+abc`, installs as given. If `ziglang.org` will not answer, the floor is installed. There is no `latest`: CI must name the compiler line it tests. The minisign binary is the upstream static release, pinned by sha256. macOS is arm64 only, because upstream publishes no Intel build.
 
 ## Keeping repos current
 
