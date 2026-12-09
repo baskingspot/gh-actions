@@ -42,11 +42,19 @@ zon_floor() {
 	printf '%s' "${found}"
 }
 
-# ziglang.org's download index, whose top-level keys are the release list.
-# Metadata, not a compiler, so it gets a shorter timeout than a tarball.
+# ziglang.org's download index, whose top-level keys are the release list. It
+# comes through the mirror first, so the org does not ask ziglang.org for the
+# same 90 KB on every job, and so a CI run survives ziglang.org being down. The
+# publisher is the fallback, the same order the tarballs take. Metadata, not a
+# compiler, so it gets a shorter timeout than a tarball.
 zig_index() {
-	curl -fsSL --retry 2 --retry-delay 2 --connect-timeout 20 --max-time 60 \
-		'https://ziglang.org/download/index.json'
+	local url
+	for url in "${MIRROR}/download/index.json" 'https://ziglang.org/download/index.json'; do
+		if curl -fsSL --retry 2 --retry-delay 2 --connect-timeout 20 --max-time 60 "${url}"; then
+			return 0
+		fi
+	done
+	return 1
 }
 
 # The newest release in a release line, read from the index on stdin. A version
@@ -230,11 +238,14 @@ download() { # filename version destination
 }
 
 main() {
-	local version arch os filename dest work minisign_meta url sum member archive minisign out comment
+	local version floor arch os filename dest work minisign_meta url sum member archive minisign out comment
 	if [ -n "${1:-}" ]; then
 		version=$1
 	else
-		version=$(resolve_line "$(zon_floor)")
+		# On its own line, so a missing floor stops here with its own message
+		# instead of surviving as an empty substitution.
+		floor=$(zon_floor)
+		version=$(resolve_line "${floor}")
 	fi
 	read -r arch os < <(solve_platform)
 	filename=$(solve_filename "${version}" "${arch}" "${os}")

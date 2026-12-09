@@ -34,6 +34,9 @@ signature_names $'timestamp:1\tfile:zig-x.tar.xz.evil\thashed' zig-x.tar.xz &&
 signature_names $'timestamp:1\tfile:other.tar.xz\thashed' zig-x.tar.xz &&
 	fail 'another name is not the name'
 
+work=$(mktemp -d)
+trap 'rm -rf "${work}"' EXIT
+
 # A stand-in for ziglang.org/download/index.json, in its own shape: version
 # keys at the top, and the same version inside a tarball URL, which must not be
 # mistaken for a key.
@@ -60,25 +63,37 @@ eq "$(newest_in_line 0.15.0 <<<"${index}")" 0.15.2 'a floor older than every pat
 eq "$(newest_in_line 0.19.0 <<<"${index}")" '' 'a line the index does not know'
 eq "$(newest_in_line 0.17.0 </dev/null)" '' 'an empty index'
 
+# curl is the only network call in the script, so these tests replace it and
+# zig_index and resolve_line run exactly as shipped. The mirror is asked first
+# and the publisher second; `offline` makes both of them fail.
+log="${work}/curl.log"
+curl() {
+	printf '%s\n' "${*: -1}" >>"${log}"
+	[ -z "${offline:-}" ] || return 6
+	printf '%s\n' "${index}"
+}
+
 # resolve_line is the whole rule: the index when it answers, the floor when it
 # does not, and never a downgrade.
-# shellcheck disable=SC2329 # resolve_line calls it.
-zig_index() { printf '%s\n' "${index}"; }
 eq "$(resolve_line 0.17.0 2>/dev/null)" 0.17.1 'the floor resolves to the newest patch'
 eq "$(resolve_line 0.16.0 2>/dev/null)" 0.16.0 'a floor with nothing newer in its line'
 eq "$(resolve_line 0.17.5 2>/dev/null)" 0.17.5 'a floor newer than the index is not downgraded'
 eq "$(resolve_line 0.17.0-dev.1234+abcdef012 2>/dev/null)" \
 	0.17.0-dev.1234+abcdef012 'a development build is one build, not a line'
-zig_index() { return 6; }
+
+eq "$(sed -n 1p "${log}")" "${MIRROR}/download/index.json" 'the mirror is asked first'
+
+: >"${log}"
+offline=1
 eq "$(resolve_line 0.17.0 2>/dev/null)" 0.17.0 'an unreachable index falls back to the floor'
+eq "$(sed -n 2p "${log}")" 'https://ziglang.org/download/index.json' 'the publisher is the fallback'
+unset offline
 
 eq "$(canonical_url zig-x86_64-linux-0.16.0.tar.xz 0.16.0)" \
 	'https://ziglang.org/download/0.16.0/zig-x86_64-linux-0.16.0.tar.xz' 'a release'
 eq "$(canonical_url zig-x86_64-linux-0.17.0-dev.1+abcdef012.tar.xz 0.17.0-dev.1+abcdef012)" \
 	'https://ziglang.org/builds/zig-x86_64-linux-0.17.0-dev.1+abcdef012.tar.xz' 'a development build'
 
-work=$(mktemp -d)
-trap 'rm -rf "${work}"' EXIT
 printf '.minimum_zig_version = "0.17.0",\n' >"${work}/build.zig.zon"
 eq "$(cd "${work}" && zon_floor)" 0.17.0 'the floor from build.zig.zon'
 
