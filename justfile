@@ -9,6 +9,7 @@ default:
 [doc("Check formatting, lint the scripts and the workflows, and audit them with zizmor")]
 [group("lint")]
 lint:
+    baskingspot-lint .
     nix fmt -- --ci
     shfmt -d scripts
     shellcheck scripts/*.sh
