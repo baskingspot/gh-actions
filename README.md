@@ -11,7 +11,8 @@ Every repo in the org has the same shape: a Nix flake, a justfile with a `ci` re
 
 ## Workflows
 
-- `ci.yml` runs a repo's `just ci` recipe inside its Nix devshell. It installs Nix 2.35.3 with the Cachix installer and uses the `baskingspot` Cachix cache, and also pulls from `mattrobenolt`, where `ziglint` and `zigdoc` are prebuilt until they move under the org. A run on the default branch pushes new store paths to the cache. A pull request only reads from it. A repo that ships a program, and so has `.github/release.yaml`, also gets its flake's default package built on the default branch, so `nix run github:baskingspot/REPO` downloads a binary instead of building one; a program with no default package fails that job. Pass `recipes` to run others.
+- `ci.yml` runs a repo's `just ci` recipe inside its Nix devshell. It installs Nix 2.35.3 with the Cachix installer and uses the `baskingspot` Cachix cache, and also pulls from `mattrobenolt`, where `ziglint` and `zigdoc` are prebuilt until they move under the org. A run on the default branch pushes new store paths to the cache. A pull request only reads from it. A new push to a pull request cancels the run it supersedes, so an old commit does not keep jobs queued behind the scarce macOS runners. A run on the default branch is never cancelled. A repo that ships a program, and so has `.github/release.yaml`, also gets its flake's default package built on the default branch, so `nix run github:baskingspot/REPO` downloads a binary instead of building one; a program with no default package fails that job. Pass `recipes` to run others.
+- `ci-retry.yml` reruns a job that GitHub cancelled before any step ran, which is what happens when a hosted macOS arm64 runner is not acquired in the queue window: the job has conclusion `cancelled`, no steps, and annotations about runner acquisition and capacity. GitHub has no automatic retry for that, so a repo with a macOS job calls this workflow from a `ci-retry.yml` on `workflow_run`. It reruns only jobs with no steps, up to five attempts in all; a job that failed after it started is a real failure and is not retried. See the header of the file for the caller.
 - `deploy-docs.yml` builds a repo's docs site and deploys it to the repo's Cloudflare Worker, with the repo's `doc-deploy` recipe. The token is scoped to that Worker. See the header of the file for the caller.
 - `release.yml` publishes a program on a `v*` tag, and is the only way the org does it. It runs the repo's CI, builds each platform in `.github/release.yaml`, bundles it the way the org dictates (`BINARY-TAG-ASSET.tar.gz`, or `.zip` for Windows, one folder holding the program and the `LICENSE`), writes `SHA256SUMS`, attests the archives, creates the GitHub release (notes are `docs/releases/TAG.md` if the repo has it, else the commits since the last tag, plus an install section), then writes a Homebrew cask, installs it on Homebrew on Linux and macOS and runs the program, and only then commits it to `baskingspot/homebrew-tap` as norm. See the header of the file for the caller. The caller needs `APP_PRIVATE_KEY` and `APP_CLIENT_ID`, which are org values scoped to selected repos: add a repo to both when it starts shipping a program. Another channel is another job after `publish`. A second build of a tag gives the same archive on all four targets: `release-build` strips, which keeps the Mach-O debug map out of the binary and with it the object mtimes that otherwise move `LC_UUID` and the signature.
 - `zizmor.yml` audits the repo's workflows and uploads the findings to the Security tab.
@@ -38,6 +39,28 @@ jobs:
 ```
 
 `CACHIX_AUTH_TOKEN` is an org secret, visible to every repo. A workflow that calls another one does not pass secrets on its own, so the call lists it. Without it the run still works, and only reads the cache.
+
+A repo with a macOS job also gets `.github/workflows/ci-retry.yml`:
+
+```yaml
+name: ci-retry
+
+on:
+  # The workflow only calls the shared retry workflow, which reads job
+  # metadata and reruns a zero-step cancelled job; it never checks out or
+  # runs code from the triggering run.
+  workflow_run: # zizmor: ignore[dangerous-triggers]
+    workflows: [ci]
+    types: [completed]
+
+permissions: {}
+
+jobs:
+  retry:
+    permissions:
+      actions: write
+    uses: baskingspot/gh-actions/.github/workflows/ci-retry.yml@COMMIT # vX.Y.Z
+```
 
 The jobs come from `.github/ci.yaml` in the calling repo, which is the way to configure a repo. Without that file, the `recipes`, `runners`, and `non-blocking` inputs below apply.
 

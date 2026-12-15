@@ -1,0 +1,54 @@
+name: ci-retry
+
+# Reruns jobs that GitHub cancelled before any step ran, which is what a job
+# that never acquired a hosted macOS runner looks like: conclusion `cancelled`,
+# zero steps, runner 0, and two annotations about runner acquisition and
+# capacity. The job never ran, so this is an infrastructure failure, not a test
+# result.
+#
+# GitHub has no automatic retry for this. A caller's `ci-retry.yml` runs on
+# `workflow_run` and calls this workflow:
+#
+#   name: ci-retry
+#   on:
+#     workflow_run:
+#       workflows: [ci]
+#       types: [completed]
+#   permissions: {}
+#   jobs:
+#     retry:
+#       permissions:
+#         actions: write
+#       uses: baskingspot/gh-actions/.github/workflows/ci-retry.yml@COMMIT # vX.Y.Z
+#
+# Only a job with no steps is retried. A job that failed after it started is a
+# real failure and is left alone. The run gets five attempts at most: the
+# first run and four automatic retries.
+on:
+  workflow_call:
+
+permissions: {}
+
+jobs:
+  retry:
+    name: retry
+    # A run cancelled by a newer push or by hand has conclusion `cancelled`.
+    # Only a failed run can carry a job cancelled during runner acquisition.
+    if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 5
+    runs-on: ubuntu-26.04
+    permissions:
+      actions: write
+    steps:
+      - name: Rerun jobs that never acquired a runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.event.workflow_run.id }}
+        run: |
+          set -euo pipefail
+          mapfile -t ids < <(gh api "repos/${GH_REPO}/actions/runs/${RUN_ID}/jobs" --paginate \
+            --jq '.jobs[] | select(.conclusion == "cancelled" and (.steps | length) == 0) | .id')
+          for id in "${ids[@]}"; do
+            echo "rerun job ${id}"
+            gh api -X POST "repos/${GH_REPO}/actions/jobs/${id}/rerun"
+          done
