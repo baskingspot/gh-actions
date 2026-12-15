@@ -21,11 +21,18 @@ name: ci-retry
 #         actions: write
 #       uses: baskingspot/gh-actions/.github/workflows/ci-retry.yml@COMMIT # vX.Y.Z
 #
-# Only a job with no steps is retried. A job that failed after it started is a
-# real failure and is left alone. The run gets five attempts at most: the
-# first run and four automatic retries.
+# The job reruns the run after every attempt that ended only in zero-step
+# cancelled jobs, and waits for the rerun each time. A run gets five attempts
+# in all: the first run and four retries. If any job failed after it started,
+# the run has a real result and is left alone. The wait is in this one job
+# because a rerun made with GITHUB_TOKEN does not fire `workflow_run` again.
 on:
   workflow_call:
+
+# One handler per failed run, so two cannot race to rerun it.
+concurrency:
+  group: ci-retry-${{ github.event.workflow_run.id }}
+  cancel-in-progress: false
 
 permissions: {}
 
@@ -36,19 +43,46 @@ jobs:
     # Only a failed run can carry a job cancelled during runner acquisition.
     if: github.event.workflow_run.conclusion == 'failure' && github.event.workflow_run.run_attempt < 5
     runs-on: ubuntu-26.04
+    timeout-minutes: 355
     permissions:
       actions: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      RUN_ID: ${{ github.event.workflow_run.id }}
+      RUN_ATTEMPT: ${{ github.event.workflow_run.run_attempt }}
     steps:
       - name: Rerun jobs that never acquired a runner
-        env:
-          GH_TOKEN: ${{ github.token }}
-          GH_REPO: ${{ github.repository }}
-          RUN_ID: ${{ github.event.workflow_run.id }}
         run: |
           set -euo pipefail
-          mapfile -t ids < <(gh api "repos/${GH_REPO}/actions/runs/${RUN_ID}/jobs" --paginate \
-            --jq '.jobs[] | select(.conclusion == "cancelled" and (.steps | length) == 0) | .id')
-          for id in "${ids[@]}"; do
-            echo "rerun job ${id}"
-            gh api -X POST "repos/${GH_REPO}/actions/jobs/${id}/rerun"
+          attempt=${RUN_ATTEMPT}
+          while [ "${attempt}" -lt 5 ]; do
+            # A job cancelled before its first step never ran. A job that
+            # failed after it started is a real result and stops the retry.
+            failed=$(gh api "repos/${GH_REPO}/actions/runs/${RUN_ID}/jobs?per_page=100" \
+              --jq '[.jobs[] | select(.conclusion != "success" and .conclusion != "skipped") | {conclusion, steps: (.steps | length)}]')
+            count=$(jq 'length' <<< "${failed}")
+            if [ "${count}" -eq 0 ]; then
+              echo "no failed job to retry"
+              exit 0
+            fi
+            never_ran=$(jq '[.[] | select(.conclusion == "cancelled" and .steps == 0)] | length' <<< "${failed}")
+            if [ "${never_ran}" -ne "${count}" ]; then
+              echo "a job failed after it started; leaving the run alone"
+              exit 0
+            fi
+            next=$((attempt + 1))
+            echo "rerun failed jobs: attempt ${attempt} to ${next}"
+            gh api -X POST "repos/${GH_REPO}/actions/runs/${RUN_ID}/rerun-failed-jobs"
+            while :; do
+              state=$(gh api "repos/${GH_REPO}/actions/runs/${RUN_ID}" --jq '"\(.status) \(.run_attempt)"')
+              status=${state%% *}
+              current=${state##* }
+              if [ "${current}" -ge "${next}" ] && [ "${status}" = "completed" ]; then
+                break
+              fi
+              sleep 60
+            done
+            attempt=${current}
           done
+          echo "attempt limit reached; leaving the run failed"
