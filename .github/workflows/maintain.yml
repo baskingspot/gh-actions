@@ -6,6 +6,8 @@ name: maintain
 # `just ci` first. Then it lands on the default branch as one signed commit from
 # the baskingspot GitHub App. There are no pull requests. A change that fails
 # `just ci` is not pushed, and the run fails so the failure shows in Actions.
+# It also regenerates DEPENDENCIES.md in internal from every repo's default
+# branch and commits it the same way.
 #
 # The App's ID is the org variable APP_CLIENT_ID. Its private key is the secret
 # APP_PRIVATE_KEY, limited to this repo. If a repo protects its default branch,
@@ -246,3 +248,72 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.token-flake.outputs.token || steps.token-pins.outputs.token }}
           REPO: ${{ github.repository_owner }}/${{ matrix.repo }}
+
+  dependencies:
+    needs: update
+    # Run after the per-repo updates so they cannot race the commit to internal.
+    if: always() && vars.APP_CLIENT_ID != '' && !inputs.repo
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    steps:
+      - name: Mint a read token for every repo
+        id: read-token
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }} # zizmor: ignore[github-app]
+          permission-contents: read
+      - name: Mint a write token for internal
+        id: write-token
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.APP_CLIENT_ID }}
+          private-key: ${{ secrets.APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: internal
+          permission-contents: write
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: tools
+          persist-credentials: false
+      - name: Render DEPENDENCIES.md
+        run: python3 tools/scripts/render_dependencies.py --out "${RUNNER_TEMP}/DEPENDENCIES.md"
+        env:
+          GH_TOKEN: ${{ steps.read-token.outputs.token }}
+      - name: Commit the dependency page to internal
+        # GitHub's createCommitOnBranch API signs the commit as the App.
+        run: |
+          set -euo pipefail
+          target="${RUNNER_TEMP}/DEPENDENCIES.md"
+          branch=$(gh api "repos/${REPO}" --jq '.default_branch')
+          head=$(gh api "repos/${REPO}/branches/${branch}" --jq '.commit.sha')
+          current="${RUNNER_TEMP}/DEPENDENCIES.current.md"
+          if ! gh api "repos/${REPO}/contents/DEPENDENCIES.md?ref=${branch}" \
+            -H 'Accept: application/vnd.github.raw' > "${current}" 2>/dev/null; then
+            : > "${current}"
+          fi
+          if cmp -s "${current}" "${target}"; then
+            echo "DEPENDENCIES.md is up to date."
+            exit 0
+          fi
+          contents=$(base64 -w0 "${target}")
+          jq -n \
+            --arg repo "${REPO}" --arg branch "${branch}" --arg head "${head}" \
+            --arg contents "${contents}" \
+            '{
+              query: "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { url } } }",
+              variables: { input: {
+                branch: { repositoryNameWithOwner: $repo, branchName: $branch },
+                message: {
+                  headline: "notes: regenerate the org dependency page",
+                  body: "Rendered from the default branch of every repo in the org by the maintain workflow."
+                },
+                fileChanges: { additions: [{ path: "DEPENDENCIES.md", contents: $contents }] },
+                expectedHeadOid: $head
+              } }
+            }' | gh api graphql --input - --jq '.data.createCommitOnBranch.commit.url'
+        env:
+          GH_TOKEN: ${{ steps.write-token.outputs.token }}
+          REPO: ${{ github.repository_owner }}/internal

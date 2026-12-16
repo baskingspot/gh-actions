@@ -151,6 +151,8 @@ It downloads from `zig.baskingspot.dev`, the org's pull-through cache in front o
 
 A change has to pass the repo's own `just ci` first. Then it lands on the default branch as one commit, signed by the baskingspot GitHub App. There are no pull requests. If `just ci` fails, nothing is pushed and the run fails, so the failure shows in Actions. A repo needs nothing of its own to take part, except a `ci` recipe. If a repo protects its default branch, add the App as a bypass actor in the ruleset.
 
+After the per-repo updates, a `dependencies` job runs `scripts/render_dependencies.py` over every repo's default branch and commits `DEPENDENCIES.md` to `baskingspot/internal` when it changed. The page groups the core libraries by pin and lists every pin that is off the latest release. It uses no Nix and takes its data through the REST API.
+
 To run it now for one repo:
 
 ```sh
