@@ -153,6 +153,8 @@ A change has to pass the repo's own `just ci` first. Then it lands on the defaul
 
 After the per-repo updates, a `dependencies` job runs `scripts/render_dependencies.py` over every repo's default branch and commits `DEPENDENCIES.md` to `baskingspot/internal` when it changed. The page groups the core libraries by pin and lists every pin that is off the latest release. It uses no Nix and takes its data through the REST API.
 
+A `report` job runs after both, even when an earlier job failed. It records every failed job in one rolling issue in this repo titled `maintain: failed jobs`, with the failed step, one extracted error line, and a link to the job log. When a run is clean, it closes the issue.
+
 To run it now for one repo:
 
 ```sh

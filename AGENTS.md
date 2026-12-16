@@ -44,5 +44,6 @@ just ci
 - The maintenance job commits straight to the default branch with GitHub's `createCommitOnBranch` API, so the commit is signed by the App. It runs the repo's `just ci` first and pushes nothing if that fails.
 - Add a maintenance task by adding a `task` value in the `discover` job and the steps that handle it in the `update` job.
 - `maintain.yml` also has a `dependencies` job that runs after the per-repo updates. It renders `DEPENDENCIES.md` for `internal` with `scripts/render_dependencies.py`; its unit test runs in `just test`, and changes to the output format belong in the script and its test.
+- A `report` job runs after the matrix and the dependency job with `always()`. It shows failed jobs in one rolling issue titled `maintain: failed jobs` using `scripts/report_maintenance.py`; a clean run closes it.
 - Recipes carry a `[doc("...")]` directive and a `[group("...")]`. Commit messages are one line, `area: summary`. Every commit is signed. Do not rewrite pushed history.
 - Public text follows the org voice guide in the `.github` repo, `docs/VOICE.md`.

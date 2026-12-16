@@ -39,6 +39,7 @@ test:
     scripts/test-setup-zig.sh
     cd scripts && python3 -m unittest -v test_render_cask
     cd scripts && python3 -m unittest -v test_render_dependencies
+    cd scripts && python3 -m unittest -v test_report_maintenance
 
 [doc("Everything CI runs")]
 [group("ci")]

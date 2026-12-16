@@ -7,7 +7,9 @@ name: maintain
 # the baskingspot GitHub App. There are no pull requests. A change that fails
 # `just ci` is not pushed, and the run fails so the failure shows in Actions.
 # It also regenerates DEPENDENCIES.md in internal from every repo's default
-# branch and commits it the same way.
+# branch and commits it the same way. A report job records the run's failed
+# jobs in one rolling issue, so a red run does not wait for someone to open
+# Actions.
 #
 # The App's ID is the org variable APP_CLIENT_ID. Its private key is the secret
 # APP_PRIVATE_KEY, limited to this repo. If a repo protects its default branch,
@@ -317,3 +319,25 @@ jobs:
         env:
           GH_TOKEN: ${{ steps.write-token.outputs.token }}
           REPO: ${{ github.repository_owner }}/internal
+
+  report:
+    name: report
+    needs: [discover, update, dependencies]
+    # Record the failure even when a job earlier in the run failed.
+    if: always() && vars.APP_CLIENT_ID != '' && !inputs.repo
+    runs-on: ubuntu-26.04
+    permissions:
+      actions: read
+      contents: read
+      issues: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: tools
+          persist-credentials: false
+      - name: Record failed jobs in the rolling issue
+        run: python3 tools/scripts/report_maintenance.py --repo "${REPO}" --run-id "${RUN_ID}"
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
