@@ -8,7 +8,7 @@ The shared workflows for every baskingspot repo, and the maintenance job that pu
 
 ## Environment
 
-The flake is the tool contract. `nix develop` provides actionlint, zizmor, pinact, just, oxfmt, and nixfmt, and the `.envrc` loads it through direnv. If a tool is missing, add it to the flake.
+The flake is the tool contract. Direnv loads the dev shell from `.envrc`, which provides actionlint, zizmor, pinact, just, oxfmt, and nixfmt. The shell is already in it, so run commands directly. For another directory's dev shell, use `direnv exec <dir> <command>`. If a tool is missing, add it to the flake.
 
 The justfile is the command interface:
 
