@@ -6,8 +6,8 @@ name: release-library
 # This workflow changes no files and makes no commit. The changelog section and
 # the version in build.zig.zon are prepared beforehand, committed and signed by
 # a person, and this tags that commit. `release-prep.py` does the preparation.
-# CI runs the repo's own gates on that exact commit before the release job may
-# create a tag or a release; a red commit never gets either.
+# The release job needs a completed successful CI workflow run for that exact
+# commit; a red or pending commit never gets a tag or a release.
 #
 # The caller is a `workflow_dispatch` with a `version` input and
 # `contents: write`; see the README.
@@ -23,13 +23,39 @@ on:
 permissions: {}
 
 jobs:
-  ci:
+  verify-ci:
     permissions:
+      actions: read
       contents: read
-    uses: baskingspot/gh-actions/.github/workflows/ci.yml@6e5a35ac8a17242822bdd04249e548485ed0a839 # v0.15.1
+    runs-on: ubuntu-26.04
+    steps:
+      - name: Require a green CI run for the release commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          runs=$(gh api --paginate "repos/${REPO}/actions/workflows/ci.yml/runs?head_sha=${SHA}&per_page=100")
+          count=$(printf '%s\n' "${runs}" | jq -s --arg sha "${SHA}" '
+            [.[].workflow_runs[]
+             | select(.head_sha == $sha
+                 and .status == "completed"
+                 and .conclusion == "success"
+                 and (.event == "push" or .event == "workflow_dispatch"))] | length')
+          if [ "${count}" -gt 0 ]; then
+            echo "CI is green for ${SHA}"
+            exit 0
+          fi
+          echo "CI is not green for ${SHA}; refusing to tag or release" >&2
+          printf '%s\n' "${runs}" | jq -rs --arg sha "${SHA}" '
+            .[]?.workflow_runs[]?
+            | select(.head_sha == $sha)
+            | "  \(.status)/\(.conclusion // "none") \(.event) \(.html_url)"' >&2 || true
+          exit 1
 
   release:
-    needs: ci
+    needs: verify-ci
     runs-on: ubuntu-26.04
     permissions:
       contents: write
