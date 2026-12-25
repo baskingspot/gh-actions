@@ -6,6 +6,8 @@ name: release-library
 # This workflow changes no files and makes no commit. The changelog section and
 # the version in build.zig.zon are prepared beforehand, committed and signed by
 # a person, and this tags that commit. `release-prep.py` does the preparation.
+# CI runs the repo's own gates on that exact commit before the release job may
+# create a tag or a release; a red commit never gets either.
 #
 # The caller is a `workflow_dispatch` with a `version` input and
 # `contents: write`; see the README.
@@ -21,7 +23,13 @@ on:
 permissions: {}
 
 jobs:
+  ci:
+    permissions:
+      contents: read
+    uses: baskingspot/gh-actions/.github/workflows/ci.yml@6e5a35ac8a17242822bdd04249e548485ed0a839 # v0.15.1
+
   release:
+    needs: ci
     runs-on: ubuntu-26.04
     permissions:
       contents: write
