@@ -119,6 +119,30 @@ with:
   non-blocking: '["check wasm32-wasi"]'
 ```
 
+The `ci` workflow skips jobs whose runner starts with `macos-` by default. GitHub cancels a hosted macOS job that never acquires a runner, and a cancelled job fails the workflow even when `blocking` is false. Run the macOS jobs from a separate advisory workflow that calls this one with `macos: true`. It reads the same `.github/ci.yaml`, keeps only its macOS entries, and its failures cannot fail the main CI run or hold a release.
+
+```yaml
+name: macos
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  macos:
+    permissions:
+      contents: read
+    uses: baskingspot/gh-actions/.github/workflows/ci.yml@COMMIT # vX.Y.Z
+    with:
+      macos: true
+    secrets:
+      CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
+```
+
 A recipe may carry arguments: `'["check x86_64-linux", "check wasm32-wasi"]'` runs `just check x86_64-linux` and `just check wasm32-wasi` as two jobs. This is how one slow recipe, such as a cross-target compile gate, becomes a job per target.
 
 Recipes and runners multiply: three recipes on two runners is six jobs. The default is `["ci"]`. The jobs are named `<recipe> (<runner>)`.

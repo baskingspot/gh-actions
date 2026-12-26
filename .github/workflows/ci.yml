@@ -20,6 +20,10 @@ name: ci
 # A `runners` list makes one job per runner. Without the file, the inputs
 # below apply, and the default is one job that runs `just ci`.
 #
+# macOS jobs are skipped by default: a hosted macOS runner that never starts
+# fails the run even with `blocking: false`. A repo with macOS entries runs
+# them from a separate workflow that calls this one with `macos: true`.
+#
 # Nix is installed with the Cachix installer, pinned to one release so CI
 # cannot drift from a new stable. Builds pull from the baskingspot Cachix
 # cache. Only a run on main pushes to it, so a pull request cannot put
@@ -45,6 +49,10 @@ on:
         default: "[]"
       zig-cache:
         description: Keep the Zig build cache between runs. `zig-cache` in .github/ci.yaml does the same. It hits only on the same CPU model for a native build, so measure it. A run on the default branch saves it, and every run restores the newest one.
+        type: boolean
+        default: false
+      macos:
+        description: Run only the macOS jobs from .github/ci.yaml in this call. The default skips macOS jobs so a hosted macOS runner that never starts cannot fail the run. A repo with macOS jobs calls this workflow a second time from a separate advisory workflow with macos true.
         type: boolean
         default: false
     secrets:
@@ -75,6 +83,7 @@ jobs:
       matrix: ${{ steps.plan.outputs.matrix }}
       zig-cache: ${{ steps.plan.outputs.zig-cache }}
       package: ${{ steps.plan.outputs.package }}
+      package-runners: ${{ steps.plan.outputs.package-runners }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -91,7 +100,7 @@ jobs:
           set -euo pipefail
           if [ -f .github/ci.yaml ]; then
             config=$(yq -o=json '.' .github/ci.yaml)
-            matrix=$(jq -c '
+            matrix=$(jq -c --argjson macos "${MACOS}" '
               (.jobs // error("ci.yaml needs a jobs list")) as $jobs
               | if ($jobs | type) != "array" or ($jobs | length) == 0 then error("jobs must be a non-empty list") else . end
               | ([$jobs[] | keys[]] | unique - ["recipe", "runners", "blocking", "shell"]) as $extra
@@ -102,26 +111,35 @@ jobs:
                   | (if ($j | has("shell")) and (($j.shell | type) != "string") then error("shell must be a string") else . end)
                   | ($j.runners // ["ubuntu-26.04"])[] as $runner
                   | { recipe: $j.recipe, runner: $runner, shell: ($j.shell // "default"), blocking: (if $j | has("blocking") then $j.blocking else true end) } ]
+              | map(select(if $macos then (.runner | startswith("macos-")) else ((.runner | startswith("macos-")) | not) end))
             ' <<< "${config}")
             zig_cache=$(jq -r '."zig-cache" // false' <<< "${config}")
           else
-            matrix=$(jq -nc --argjson recipes "${RECIPES}" --argjson runners "${RUNNERS}" --argjson nonblocking "${NON_BLOCKING}" \
+            matrix=$(jq -nc --argjson recipes "${RECIPES}" --argjson runners "${RUNNERS}" --argjson nonblocking "${NON_BLOCKING}" --argjson macos "${MACOS}" \
               '[ $recipes[] as $recipe | $runners[] as $runner
-                 | { recipe: $recipe, runner: $runner, shell: "default", blocking: (($nonblocking | index($recipe)) == null) } ]')
+                 | { recipe: $recipe, runner: $runner, shell: "default", blocking: (($nonblocking | index($recipe)) == null) } ]
+               | map(select(if $macos then (.runner | startswith("macos-")) else ((.runner | startswith("macos-")) | not) end))')
             zig_cache=false
           fi
           echo "matrix=${matrix}" >> "${GITHUB_OUTPUT}"
           echo "zig-cache=${zig_cache}" >> "${GITHUB_OUTPUT}"
           if [ -f .github/release.yaml ]; then
             echo "package=true" >> "${GITHUB_OUTPUT}"
+            if [ "${MACOS}" = "true" ]; then
+              echo 'package-runners=["macos-26"]' >> "${GITHUB_OUTPUT}"
+            else
+              echo 'package-runners=["ubuntu-26.04","ubuntu-26.04-arm"]' >> "${GITHUB_OUTPUT}"
+            fi
           else
             echo "package=false" >> "${GITHUB_OUTPUT}"
+            echo 'package-runners=["ubuntu-26.04"]' >> "${GITHUB_OUTPUT}"
           fi
           jq -r '.[] | "\(.recipe) on \(.runner)" + (if .blocking then "" else " (non-blocking)" end)' <<< "${matrix}"
         env:
           RECIPES: ${{ inputs.recipes || '["ci"]' }}
           RUNNERS: ${{ inputs.runners || '["ubuntu-26.04"]' }}
           NON_BLOCKING: ${{ inputs.non-blocking || '[]' }}
+          MACOS: ${{ inputs.macos || false }}
 
   ci:
     needs: plan
@@ -192,8 +210,9 @@ jobs:
       fail-fast: false
       matrix:
         # One runner per system a repo may declare, so a user on any of them
-        # pulls a binary.
-        runner: [ubuntu-26.04, ubuntu-26.04-arm, macos-26]
+        # pulls a binary. The plan splits macOS out so a missing macOS runner
+        # cannot fail the blocking workflow.
+        runner: ${{ fromJSON(needs.plan.outputs.package-runners) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
