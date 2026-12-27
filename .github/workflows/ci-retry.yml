@@ -27,8 +27,10 @@ name: ci-retry
 # The job reruns the run after every attempt that ended only in zero-step
 # cancelled jobs, and waits for the rerun each time. A run gets five attempts
 # in all: the first run and four retries. If any job failed after it started,
-# the run has a real result and is left alone. The wait is in this one job
-# because a rerun made with GITHUB_TOKEN does not fire `workflow_run` again.
+# the run has a real result and is left alone. A rerun can fire `workflow_run`
+# again when it completes; the concurrency group above serializes those
+# handlers by the triggering run id, and the `run_attempt < 5` guard stops
+# the chain at five attempts.
 on:
   workflow_call:
 
