@@ -21,6 +21,10 @@ on:
         description: Limit the run to one repo, by name.
         type: string
         required: false
+      dep:
+        description: Limit the deps task to one dependency, by name.
+        type: string
+        required: false
   schedule:
     # Monday 05:23 UTC.
     - cron: "23 5 * * 1"
@@ -61,19 +65,36 @@ jobs:
             if [ -n "${ONLY}" ] && [ "${repo}" != "${ONLY}" ]; then
               continue
             fi
-            if gh api "repos/${OWNER}/${repo}/contents/flake.lock" > /dev/null 2>&1; then
-              include=$(jq -c --arg r "${repo}" '. + [{repo: $r, task: "flake"}]' <<< "${include}")
+            has_zon=false
+            zon=""
+            if [ -n "${DEP}" ]; then
+              if zon=$(gh api "repos/${OWNER}/${repo}/contents/build.zig.zon" -H 'Accept: application/vnd.github.raw' 2>/dev/null); then
+                has_zon=true
+              fi
+            else
+              if gh api "repos/${OWNER}/${repo}/contents/flake.lock" > /dev/null 2>&1; then
+                include=$(jq -c --arg r "${repo}" '. + [{repo: $r, task: "flake"}]' <<< "${include}")
+              fi
+              if gh api "repos/${OWNER}/${repo}/contents/.github/workflows" > /dev/null 2>&1; then
+                include=$(jq -c --arg r "${repo}" '. + [{repo: $r, task: "pins"}]' <<< "${include}")
+              fi
+              if gh api "repos/${OWNER}/${repo}/contents/Dockerfile" > /dev/null 2>&1; then
+                include=$(jq -c --arg r "${repo}" '. + [{repo: $r, task: "images"}]' <<< "${include}")
+              fi
+              if gh api "repos/${OWNER}/${repo}/contents/build.zig.zon" > /dev/null 2>&1; then
+                has_zon=true
+              fi
             fi
-            if gh api "repos/${OWNER}/${repo}/contents/.github/workflows" > /dev/null 2>&1; then
-              include=$(jq -c --arg r "${repo}" '. + [{repo: $r, task: "pins"}]' <<< "${include}")
+            if [ "${has_zon}" = true ]; then
+              if [ -z "${DEP}" ]; then
+                include=$(jq -c --arg r "${repo}" '. + [{repo: $r, task: "deps"}]' <<< "${include}")
+              elif printf '%s' "${zon}" | grep -Fq "baskingspot.dev/${DEP}/" ||
+                printf '%s' "${zon}" | grep -Fq "github.com/baskingspot/${DEP}#" ||
+                printf '%s' "${zon}" | grep -Fq "github.com/baskingspot/${DEP}/"; then
+                include=$(jq -c --arg r "${repo}" '. + [{repo: $r, task: "deps"}]' <<< "${include}")
+              fi
             fi
-            if gh api "repos/${OWNER}/${repo}/contents/Dockerfile" > /dev/null 2>&1; then
-              include=$(jq -c --arg r "${repo}" '. + [{repo: $r, task: "images"}]' <<< "${include}")
-            fi
-            if gh api "repos/${OWNER}/${repo}/contents/build.zig.zon" > /dev/null 2>&1; then
-              include=$(jq -c --arg r "${repo}" '. + [{repo: $r, task: "deps"}]' <<< "${include}")
-            fi
-            if gh api "repos/${OWNER}/${repo}/contents/pkgs/zig-toolchain/data/releases.json" > /dev/null 2>&1; then
+            if [ -z "${DEP}" ] && gh api "repos/${OWNER}/${repo}/contents/pkgs/zig-toolchain/data/releases.json" > /dev/null 2>&1; then
               include=$(jq -c --arg r "${repo}" '. + [{repo: $r, task: "toolchain"}]' <<< "${include}")
             fi
           done
@@ -83,6 +104,7 @@ jobs:
           GH_TOKEN: ${{ steps.token.outputs.token }}
           OWNER: ${{ github.repository_owner }}
           ONLY: ${{ inputs.repo }}
+          DEP: ${{ inputs.dep }}
 
   update:
     needs: discover
@@ -186,15 +208,26 @@ jobs:
         working-directory: target
         # research/dependency-plan.md section 3. The default command is a
         # preview; --apply edits this stable repo in place, checks the proposed
-        # graph, and regenerates build.zig.zon.nix when the repo has one.
-        # Later: add a --dep workflow_dispatch input, surface blocked proposals
-        # in the run summary even on success, and retry from a fresh checkout
-        # if the branch head moves before createCommitOnBranch.
+        # graph, and regenerates build.zig.zon.nix when the repo has one. A
+        # manual dispatch may narrow it with the dep input. Blocked proposals
+        # go to the run summary even when there is nothing to commit.
+        # Still to do: retry from a fresh checkout when createCommitOnBranch
+        # returns STALE_DATA, instead of reusing the old files on a new head.
+        env:
+          DEP: ${{ inputs.dep }}
         run: |
           set -euo pipefail
-          nix develop ../meta --command python3 ../meta/scripts/update-deps.py --root . --apply 2>&1 | tee "${RUNNER_TEMP}/body.md"
+          args=(--root . --apply)
+          if [ -n "${DEP}" ]; then
+            args+=(--dep "${DEP}")
+          fi
+          nix develop ../meta --command python3 ../meta/scripts/update-deps.py "${args[@]}" 2>&1 | tee "${RUNNER_TEMP}/body.md"
           if [ -s "${RUNNER_TEMP}/body.md" ]; then
             echo "deps: align the org dependencies" > "${RUNNER_TEMP}/headline.txt"
+          fi
+          summary=$(../tools/scripts/blocked-summary.sh "${RUNNER_TEMP}/body.md")
+          if [ -n "${summary}" ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+            printf '%s\n' "${summary}" >> "${GITHUB_STEP_SUMMARY}"
           fi
 
       - name: Update the Zig toolchain data
@@ -263,7 +296,7 @@ jobs:
   dependencies:
     needs: update
     # Run after the per-repo updates so they cannot race the commit to internal.
-    if: always() && vars.APP_CLIENT_ID != '' && !inputs.repo
+    if: always() && vars.APP_CLIENT_ID != '' && !inputs.repo && !inputs.dep
     runs-on: ubuntu-26.04
     permissions:
       contents: read
@@ -335,7 +368,7 @@ jobs:
     name: report
     needs: [discover, update, dependencies]
     # Record the failure even when a job earlier in the run failed.
-    if: always() && vars.APP_CLIENT_ID != '' && !inputs.repo
+    if: always() && vars.APP_CLIENT_ID != '' && !inputs.repo && !inputs.dep
     runs-on: ubuntu-26.04
     permissions:
       actions: read
