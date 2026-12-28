@@ -141,6 +141,72 @@ jobs:
           NON_BLOCKING: ${{ inputs.non-blocking || '[]' }}
           MACOS: ${{ inputs.macos || false }}
 
+  graph:
+    # Report mode first (research/dependency-plan.md, section 2). The check
+    # walks the caller repo's package graph when a manifest or build changes,
+    # using the checker pinned from baskingspot/.github by SHA. It never
+    # consults latest tags and never compares across repos. A split or fetch
+    # failure reports here without failing the run yet: after the known splits
+    # stay clean, remove continue-on-error to make it a gate.
+    name: graph
+    runs-on: ubuntu-26.04
+    continue-on-error: true
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Check for manifest or build changes
+        id: changes
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+        run: |
+          set -euo pipefail
+          if [ ! -f build.zig.zon ]; then
+            echo "No root build.zig.zon; nothing to check."
+            echo "run=false" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          if [ "${EVENT_NAME}" = "pull_request" ] && [ -n "${PR_BASE}" ]; then
+            base="${PR_BASE}"
+          else
+            base="${PUSH_BEFORE}"
+          fi
+          if [ -z "${base}" ] || ! git cat-file -e "${base}^{commit}" 2>/dev/null; then
+            echo "No base commit to compare; running the graph check."
+            echo "run=true" >> "${GITHUB_OUTPUT}"
+            exit 0
+          fi
+          changed=$(git diff --name-only "${base}" HEAD)
+          manifests=$(printf '%s\n' "${changed}" | grep -E '(^|/)build\.zig(\.zon)?$' || true)
+          if [ -n "${manifests}" ]; then
+            echo "Manifest or build files changed:"
+            printf '%s\n' "${manifests}"
+            echo "run=true" >> "${GITHUB_OUTPUT}"
+          else
+            echo "No manifest or build changes."
+            echo "run=false" >> "${GITHUB_OUTPUT}"
+          fi
+      - name: Check out the graph checker
+        if: steps.changes.outputs.run == 'true'
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: baskingspot/.github
+          ref: 241a7c3b9d428dd0caef829137ddc255e27c67d7
+          path: checker
+          persist-credentials: false
+      - uses: cachix/install-nix-action@75c75c31ebece974e48ebc36b4ad125bd97bd97b # v31.11.3
+        if: steps.changes.outputs.run == 'true'
+        with:
+          install_url: https://releases.nixos.org/nix/nix-2.35.3/install
+      - name: Check the package graph
+        if: steps.changes.outputs.run == 'true'
+        run: nix develop ./checker --command python3 checker/scripts/update-deps.py --check --root .
+
   ci:
     needs: plan
     name: ${{ matrix.recipe }} (${{ matrix.runner }})

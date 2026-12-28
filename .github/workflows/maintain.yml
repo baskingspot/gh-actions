@@ -181,12 +181,18 @@ jobs:
           set -euo pipefail
           ../tools/scripts/pin-images.sh . | tee "${RUNNER_TEMP}/body.md"
           echo "docker: update pinned base images" > "${RUNNER_TEMP}/headline.txt"
-      - name: Align the org dependencies
+      - name: Update the org dependencies
         if: matrix.task == 'deps'
         working-directory: target
+        # research/dependency-plan.md section 3. The default command is a
+        # preview; --apply edits this stable repo in place, checks the proposed
+        # graph, and regenerates build.zig.zon.nix when the repo has one.
+        # Later: add a --dep workflow_dispatch input, surface blocked proposals
+        # in the run summary even on success, and retry from a fresh checkout
+        # if the branch head moves before createCommitOnBranch.
         run: |
           set -euo pipefail
-          python3 ../meta/scripts/update-deps.py --root . | tee "${RUNNER_TEMP}/body.md"
+          nix develop ../meta --command python3 ../meta/scripts/update-deps.py --root . --apply 2>&1 | tee "${RUNNER_TEMP}/body.md"
           if [ -s "${RUNNER_TEMP}/body.md" ]; then
             echo "deps: align the org dependencies" > "${RUNNER_TEMP}/headline.txt"
           fi
