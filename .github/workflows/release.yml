@@ -22,12 +22,16 @@ name: release
 #      `just release-build TARGET DIR`, and bundles each one the way the org
 #      dictates: BINARY-TAG-ASSET.tar.gz, or .zip for Windows, holding one
 #      folder with the program and the LICENSE.
-#   3. Writes SHA256SUMS, attests the archives, and creates the GitHub release.
-#      The notes are docs/releases/TAG.md if the repo has it, else the commits
-#      since the previous tag, and an install section follows either way.
-#   4. Writes a Homebrew cask, installs it on Homebrew on Linux and macOS and
-#      runs the program, and only then commits it to baskingspot/homebrew-tap
-#      as the norm App. The tap holds nothing but casks.
+#   3. Writes SHA256SUMS, attests the archives, and writes the Homebrew cask.
+#      The cask description is the repo's About text: 1 to 79 characters, and
+#      Homebrew rejects one that starts with an article (a, an, the). The plan
+#      job checks it before a release exists.
+#   4. Creates the GitHub release. The notes are docs/releases/TAG.md if the
+#      repo has it, else the commits since the previous tag, and an install
+#      section follows either way.
+#   5. Installs the cask on Homebrew on Linux and macOS and runs the program,
+#      and only then commits it to baskingspot/homebrew-tap as the norm App.
+#      The tap holds nothing but casks.
 #
 # release.yaml has `binary`, and optionally `platforms`, a list from linux-x64,
 # linux-arm64, macos-arm64, and windows-x64. The default is the first three.
@@ -91,6 +95,33 @@ jobs:
           echo "binary=${binary}" >> "${GITHUB_OUTPUT}"
           echo "matrix=${matrix}" >> "${GITHUB_OUTPUT}"
           jq -r '.[] | "\(.asset) from \(.target)"' <<< "${matrix}"
+      - name: Check the cask description
+        # The cask description is the repo's About text, and Homebrew rejects
+        # one that starts with an article (a, an, the). Check it here, before
+        # the build and before any release exists (baskingspot/gh-actions#6).
+        run: |
+          set -euo pipefail
+          description=$(gh api "repos/${REPO}" --jq '.description // ""')
+          export DESCRIPTION="${description}"
+          python3 - <<'PY'
+          import os
+          import re
+
+          description = os.environ["DESCRIPTION"].strip().rstrip(".")
+          if not description or len(description) > 79:
+              raise SystemExit(
+                  "the repo's About text is the cask description and must be 1 to 79 "
+                  f"characters, and it is {len(description)}"
+              )
+          if re.match(r"^(?:a|an|the)\b", description, re.IGNORECASE):
+              raise SystemExit(
+                  "the repo's About text is the cask description, and Homebrew rejects "
+                  f"one that starts with an article (a, an, or the): {description!r}"
+              )
+          PY
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
       - name: Check the tap token
         # The cask is the last thing a release writes, after the release and
         # its notes exist, so a repo that was not on the App's selected list
@@ -189,14 +220,9 @@ jobs:
         with:
           tag: ${{ github.ref_name }}
           repo: ${{ github.event.repository.name }}
-      - name: Create the release
-        run: gh release create "${TAG}" dist/* --repo "${REPO}" --title "${TAG}" --notes-file notes.md --verify-tag
-        env:
-          GH_TOKEN: ${{ github.token }}
-          TAG: ${{ github.ref_name }}
-          REPO: ${{ github.repository }}
       - name: The repo's About text, for the cask
         id: meta
+        # This is the cask description, already checked in plan.
         run: |
           gh api "repos/${REPO}" --jq '"description=\(.description // "")\nhomepage=\(if (.homepage // "") == "" then .html_url else .homepage end)"' >> "${GITHUB_OUTPUT}"
         env:
@@ -216,6 +242,12 @@ jobs:
           name: cask
           path: cask/*.rb
           if-no-files-found: error
+      - name: Create the release
+        run: gh release create "${TAG}" dist/* --repo "${REPO}" --title "${TAG}" --notes-file notes.md --verify-tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.ref_name }}
+          REPO: ${{ github.repository }}
 
   check-cask:
     needs: publish

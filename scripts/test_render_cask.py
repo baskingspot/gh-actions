@@ -131,10 +131,31 @@ class ParseTest(unittest.TestCase):
             rc.program_from("x", config, "Does a thing.", "u").description,
             "Does a thing",
         )
+        self.assertEqual(rc.cask_description("x" * 79), "x" * 79)
         with self.assertRaises(ValueError):
             rc.program_from("x", config, "x" * 80, "u")
         with self.assertRaises(ValueError):
             rc.program_from("x", config, " . ", "u")
+
+    def test_the_description_cannot_start_with_an_article(self) -> None:
+        config = {"binary": "x"}
+        for text in (
+            "A tool to view docs.",
+            "a tool",
+            "An editor",
+            "AN editor",
+            "The tool",
+            "the tool",
+            "A",
+            "  A tool",
+        ):
+            with self.subTest(text=text), self.assertRaises(ValueError):
+                rc.program_from("x", config, text, "u")
+
+    def test_a_word_that_starts_like_an_article_is_allowed(self) -> None:
+        for text in ("Anvil", "Theory", "A1 parser", "Does a thing"):
+            with self.subTest(text=text):
+                self.assertEqual(rc.cask_description(text), text)
 
 
 if __name__ == "__main__":

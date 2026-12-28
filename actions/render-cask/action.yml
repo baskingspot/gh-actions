@@ -11,7 +11,7 @@ inputs:
     description: The path to the release's SHA256SUMS.
     required: true
   description:
-    description: The cask description, from the repo's About text. 79 characters at most.
+    description: The cask description, from the repo's About text. 1 to 79 characters, and it must not start with an article (a, an, or the).
     required: true
   homepage:
     description: The cask homepage.
