@@ -237,6 +237,10 @@ jobs:
         # and awk, which the runner has, and it writes only
         # pkgs/zig-toolchain/data. The toolchain verifies the publishers'
         # signatures when it fetches, so a wrong hash cannot poison a build.
+        # GITHUB_TOKEN authenticates the GitHub releases lookup, which is
+        # otherwise rate-limited to 60 requests an hour per runner IP.
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           ./scripts/update-toolchain-data.sh
