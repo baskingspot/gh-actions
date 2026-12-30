@@ -21,8 +21,98 @@ jobs:
       contents: read
       actions: read
     steps:
+      # Compare before checkout. The gate audits by default and skips only a
+      # proven irrelevant diff. An ambiguous result always audits.
+      - name: Decide whether to audit
+        id: gate
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          audit_result=true
+          trap 'printf "audit=%s\n" "${audit_result}" >>"${GITHUB_OUTPUT}"' EXIT
+
+          audit() {
+            printf 'zizmor: %s. The audit will run.\n' "$1"
+            exit 0
+          }
+
+          sha='^[0-9a-f]{40}([0-9a-f]{24})?$'
+          case "${EVENT_NAME}" in
+            push)
+              if [[ "${PUSH_BEFORE}" =~ ^0+$ || "${PUSH_AFTER}" =~ ^0+$ ]]; then
+                audit 'the push creates or deletes a ref'
+              fi
+              if [[ ! "${PUSH_BEFORE}" =~ $sha || ! "${PUSH_AFTER}" =~ $sha ]]; then
+                audit 'the push commit IDs are missing or invalid'
+              fi
+              before=${PUSH_BEFORE}
+              head=${PUSH_AFTER}
+              ;;
+            pull_request)
+              if [[ ! "${PR_BASE}" =~ $sha || ! "${PR_HEAD}" =~ $sha ]]; then
+                audit 'the pull request commit IDs are missing or invalid'
+              fi
+              before=${PR_BASE}
+              head=${PR_HEAD}
+              ;;
+            *)
+              audit "event ${EVENT_NAME} has no compare rule"
+              ;;
+          esac
+
+          [[ -n "${REPOSITORY}" ]] || audit 'the repository name is missing'
+
+          response=$(gh api "repos/${REPOSITORY}/compare/${before}...${head}") ||
+            audit 'the compare API request failed'
+
+          decision=$(jq -r --arg event "${EVENT_NAME}" --arg before "${before}" '
+            def relevant:
+              type != "string" or length == 0
+              or test("(^|/)(\\.github(/|$)|\\.?zizmor\\.ya?ml$|action\\.ya?ml$|\\.(gitignore|ignore)$|\\.pre-commit-(config|hooks)\\.yaml$)");
+
+            def bad_file:
+              type != "object"
+              or (.filename | relevant)
+              or (.status | type) != "string"
+              or (.status | IN("added", "removed", "modified", "renamed", "copied", "changed", "unchanged") | not)
+              or ((.status | IN("renamed", "copied"))
+                and (.previous_filename | (type != "string" or . == "")))
+              or (.previous_filename != null
+                and ((.previous_filename | type) != "string" or (.previous_filename | relevant)));
+
+            if type != "object"
+              or (.status | type) != "string"
+              or (.files | type) != "array"
+              or (.files | length) >= 300
+              or (if $event == "push" then
+                    ((.status | IN("ahead", "identical")) | not)
+                    or .merge_base_commit.sha != $before
+                  else
+                    ((.status | IN("ahead", "behind", "diverged", "identical")) | not)
+                  end)
+              or any(.files[]?; bad_file)
+            then "audit" else "skip" end
+          ' <<<"${response}") || audit 'the compare response was not valid JSON'
+
+          if [[ "${decision}" == "skip" ]]; then
+            audit_result=false
+            printf 'zizmor: the diff contains only irrelevant files. Skip the audit.\n'
+          else
+            audit 'the compare result requires an audit'
+          fi
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.event.after }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          REPOSITORY: ${{ github.repository }}
+          GH_TOKEN: ${{ github.token }}
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: ${{ !cancelled() && steps.gate.outputs.audit != 'false' }}
         with:
           persist-credentials: false
       - name: Run zizmor
+        if: ${{ !cancelled() && steps.gate.outputs.audit != 'false' }}
         uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2

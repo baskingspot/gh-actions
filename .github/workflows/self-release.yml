@@ -1,0 +1,55 @@
+name: self-release
+
+# Publish the shared workflows after a version change on main. The verify job
+# waits for the ci.yml and zizmor.yml runs on the same push. The publish job
+# uses the same commit and never checks out a pull request or a workflow_run
+# payload. It creates a lightweight tag and release, and never moves a tag.
+on:
+  push:
+    branches: [main]
+    paths: [VERSION]
+
+permissions: {}
+
+jobs:
+  verify:
+    name: verify CI and zizmor
+    runs-on: ubuntu-26.04
+    timeout-minutes: 70
+    permissions:
+      actions: read
+      contents: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SELF_RELEASE_SHA: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Wait for successful checks on this commit
+        run: scripts/self-release.sh verify
+
+  publish:
+    name: publish
+    needs: verify
+    runs-on: ubuntu-26.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    # Serialize the short write phase so two versions cannot race a tag.
+    concurrency:
+      group: self-release-${{ github.repository }}
+      cancel-in-progress: false
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      SELF_RELEASE_SHA: ${{ github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+      - name: Create the immutable tag and release
+        run: scripts/self-release.sh publish

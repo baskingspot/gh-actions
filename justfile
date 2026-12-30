@@ -38,6 +38,8 @@ test:
     scripts/test-package.sh
     scripts/test-release-notes.sh
     scripts/test-setup-zig.sh
+    scripts/test-zizmor-gate.sh
+    scripts/test-self-release.sh
     cd scripts && python3 -m unittest -v test_render_cask
     cd scripts && python3 -m unittest -v test_render_dependencies
     cd scripts && python3 -m unittest -v test_report_maintenance
