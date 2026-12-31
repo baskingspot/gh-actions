@@ -252,6 +252,8 @@ jobs:
         env:
           RECIPE: ${{ matrix.recipe }}
           DEVSHELL: ${{ matrix.shell }}
+          # The shell selects the Zig shim on entry. Use the paths restored above, even on a cold miss.
+          SHED_DISABLE: ${{ inputs.zig-cache || needs.plan.outputs.zig-cache == 'true' }}
       - name: Save the Zig cache
         if: (inputs.zig-cache || needs.plan.outputs.zig-cache == 'true') && github.ref == 'refs/heads/main' && steps.zig-cache.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
