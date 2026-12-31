@@ -88,7 +88,6 @@ jobs:
       - uses: cachix/cachix-action@982fc1dcbd6f7b2fc2fffb14df5755bd482f4a1d # v18.0.0
         with:
           name: baskingspot
-          extraPullNames: mattrobenolt
           skipPush: true
       - name: Build and deploy the site
         run: nix develop --command just "$RECIPE"
