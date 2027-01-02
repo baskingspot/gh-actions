@@ -153,15 +153,6 @@ jobs:
           repository: ${{ github.repository_owner }}/.github
           path: meta
           persist-credentials: false
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        id: target
-        with:
-          repository: ${{ github.repository_owner }}/${{ matrix.repo }}
-          # For this repo, checkout otherwise selects the workflow event SHA.
-          ref: ${{ matrix.repo == github.event.repository.name && github.event.repository.default_branch || '' }}
-          token: ${{ steps.token-flake.outputs.token || steps.token-pins.outputs.token }}
-          path: target
-          persist-credentials: false
       - uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
         with:
           install_url: https://releases.nixos.org/nix/nix-2.35.3/install
@@ -169,134 +160,44 @@ jobs:
         with:
           name: baskingspot
           authToken: ${{ secrets.CACHIX_AUTH_TOKEN }}
-      - name: Update flake.lock
-        if: matrix.task == 'flake'
-        working-directory: target
+      # The action loads from the trusted tools checkout, never from the target.
+      - id: attempt1
+        uses: ./tools/.github/actions/maintain-attempt # zizmor: ignore[self-repository]
+        with:
+          task: ${{ matrix.task }}
+          repo: ${{ github.repository_owner }}/${{ matrix.repo }}
+          # For this repo, checkout otherwise selects the workflow event SHA.
+          ref: ${{ matrix.repo == github.event.repository.name && github.event.repository.default_branch || '' }}
+          dep: ${{ inputs.dep }}
+          token: ${{ steps.token-flake.outputs.token || steps.token-pins.outputs.token }}
+          read-token: ${{ github.token }}
+      # The same trusted action on the second bounded attempt.
+      - id: attempt2
+        if: steps.attempt1.outputs.stale == 'true'
+        uses: ./tools/.github/actions/maintain-attempt # zizmor: ignore[self-repository]
+        with:
+          task: ${{ matrix.task }}
+          repo: ${{ github.repository_owner }}/${{ matrix.repo }}
+          ref: ${{ matrix.repo == github.event.repository.name && github.event.repository.default_branch || '' }}
+          dep: ${{ inputs.dep }}
+          token: ${{ steps.token-flake.outputs.token || steps.token-pins.outputs.token }}
+          read-token: ${{ github.token }}
+      # The same trusted action on the third bounded attempt.
+      - id: attempt3
+        if: steps.attempt2.outputs.stale == 'true'
+        uses: ./tools/.github/actions/maintain-attempt # zizmor: ignore[self-repository]
+        with:
+          task: ${{ matrix.task }}
+          repo: ${{ github.repository_owner }}/${{ matrix.repo }}
+          ref: ${{ matrix.repo == github.event.repository.name && github.event.repository.default_branch || '' }}
+          dep: ${{ inputs.dep }}
+          token: ${{ steps.token-flake.outputs.token || steps.token-pins.outputs.token }}
+          read-token: ${{ github.token }}
+      - name: Stop after three moved heads
+        if: steps.attempt3.outputs.stale == 'true'
         run: |
-          set -euo pipefail
-          nix flake update 2>&1 | tee "${RUNNER_TEMP}/flake.log"
-          # The commit body is the list of inputs that moved: the "Updated
-          # input" blocks, not Nix's unpacking and warning lines.
-          awk '/^• / { keep = 1 } /^[^• \t]/ { keep = 0 } keep' "${RUNNER_TEMP}/flake.log" > "${RUNNER_TEMP}/body.md"
-          echo "flake.lock: update inputs" > "${RUNNER_TEMP}/headline.txt"
-      - name: Update pinned Actions
-        if: matrix.task == 'pins'
-        working-directory: target
-        run: |
-          set -euo pipefail
-          # Three days of trailing age for other people's actions, so a hijacked
-          # tag has time to be caught. Our own org's actions skip the age rule,
-          # so a release here reaches every repo at once.
-          nix develop ../tools --command pinact run --update --min-age 3 --exclude '^baskingspot/' 2>&1 | tee "${RUNNER_TEMP}/pinact.log"
-          nix develop ../tools --command pinact run --update --include '^baskingspot/' 2>&1 | tee -a "${RUNNER_TEMP}/pinact.log"
-          echo "Pins every Action in .github/workflows to its newest release. Actions outside baskingspot must be at least three days old." > "${RUNNER_TEMP}/body.md"
-          echo "ci: update pinned actions" > "${RUNNER_TEMP}/headline.txt"
-        env:
-          GITHUB_TOKEN: ${{ steps.token-flake.outputs.token || steps.token-pins.outputs.token }}
-      - name: Update pinned base images
-        if: matrix.task == 'images'
-        working-directory: target
-        # Outside the Nix shell on purpose: the script needs only jq, perl, and
-        # the runner's own Docker, and a Nix build log would end up in the
-        # commit body. The script pins each
-        # base image of the root Dockerfile and any *.hcl bake file to its
-        # current digest, and follows the tag when it moves.
-        run: |
-          set -euo pipefail
-          ../tools/scripts/pin-images.sh . | tee "${RUNNER_TEMP}/body.md"
-          echo "docker: update pinned base images" > "${RUNNER_TEMP}/headline.txt"
-      - name: Update the org dependencies
-        if: matrix.task == 'deps'
-        working-directory: target
-        # research/dependency-plan.md section 3. The default command is a
-        # preview; --apply edits this stable repo in place, checks the proposed
-        # graph, and regenerates build.zig.zon.nix when the repo has one. A
-        # manual dispatch may narrow it with the dep input. Blocked proposals
-        # go to the run summary even when there is nothing to commit.
-        # Still to do: retry from a fresh checkout when createCommitOnBranch
-        # returns STALE_DATA, instead of reusing the old files on a new head.
-        env:
-          DEP: ${{ inputs.dep }}
-        run: |
-          set -euo pipefail
-          args=(--root . --apply)
-          if [ -n "${DEP}" ]; then
-            args+=(--dep "${DEP}")
-          fi
-          nix develop ../meta --command python3 ../meta/scripts/update-deps.py "${args[@]}" 2>&1 | tee "${RUNNER_TEMP}/body.md"
-          if [ -s "${RUNNER_TEMP}/body.md" ]; then
-            echo "deps: align the org dependencies" > "${RUNNER_TEMP}/headline.txt"
-          fi
-          summary=$(../tools/scripts/blocked-summary.sh "${RUNNER_TEMP}/body.md")
-          if [ -n "${summary}" ] && [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-            printf '%s\n' "${summary}" >> "${GITHUB_STEP_SUMMARY}"
-          fi
-
-      - name: Update the Zig toolchain data
-        if: matrix.task == 'toolchain'
-        working-directory: target
-        # Outside the Nix shell on purpose: the script needs only jq, curl,
-        # and awk, which the runner has, and it writes only
-        # pkgs/zig-toolchain/data. The toolchain verifies the publishers'
-        # signatures when it fetches, so a wrong hash cannot poison a build.
-        # GITHUB_TOKEN authenticates the GitHub releases lookup, which is
-        # otherwise rate-limited to 60 requests an hour per runner IP.
-        env:
-          GITHUB_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          ./scripts/update-toolchain-data.sh
-          echo "The Zig releases, the ZLS pairing, and the program versions, refreshed from their publishers. The toolchain verifies signatures at fetch time, so a stale or wrong hash fails a build rather than a checkout." > "${RUNNER_TEMP}/body.md"
-          echo "zig-toolchain: update the release data" > "${RUNNER_TEMP}/headline.txt"
-
-      - name: Check for changes
-        id: changed
-        working-directory: target
-        run: |
-          set -euo pipefail
-          if git diff --quiet; then
-            echo "Nothing to update."
-            echo "changed=false" >> "${GITHUB_OUTPUT}"
-          else
-            git diff --stat
-            echo "changed=true" >> "${GITHUB_OUTPUT}"
-          fi
-      - name: Run the repo's CI
-        if: steps.changed.outputs.changed == 'true'
-        working-directory: target
-        run: nix develop --command just ci
-      - name: Push one signed commit
-        if: steps.changed.outputs.changed == 'true'
-        working-directory: target
-        # GitHub's createCommitOnBranch API signs the commit as the App.
-        run: |
-          set -euo pipefail
-          branch=$(git branch --show-current)
-          additions='[]'
-          while IFS= read -r path; do
-            additions=$(jq -c --arg p "${path}" --arg c "$(base64 -w0 "${path}")" \
-              '. + [{path: $p, contents: $c}]' <<< "${additions}")
-          done < <(git diff --name-only)
-          # Reject a local checkout change or a remote advance since checkout.
-          test "$(git rev-parse HEAD)" = "$BASE_SHA"
-          jq -n \
-            --arg repo "${REPO}" --arg branch "${branch}" --arg head "$BASE_SHA" \
-            --arg headline "$(cat "${RUNNER_TEMP}/headline.txt")" \
-            --arg body "$(head -c 4000 "${RUNNER_TEMP}/body.md")" \
-            --argjson additions "${additions}" \
-            '{
-              query: "mutation($input: CreateCommitOnBranchInput!) { createCommitOnBranch(input: $input) { commit { url } } }",
-              variables: { input: {
-                branch: { repositoryNameWithOwner: $repo, branchName: $branch },
-                message: { headline: $headline, body: $body },
-                fileChanges: { additions: $additions },
-                expectedHeadOid: $head
-              } }
-            }' | gh api graphql --input - --jq '.data.createCommitOnBranch.commit.url'
-        env:
-          BASE_SHA: ${{ steps.target.outputs.commit }}
-          GH_TOKEN: ${{ steps.token-flake.outputs.token || steps.token-pins.outputs.token }}
-          REPO: ${{ github.repository_owner }}/${{ matrix.repo }}
+          echo "maintain: the branch head moved on all 3 attempts" >&2
+          exit 1
 
   dependencies:
     needs: update
