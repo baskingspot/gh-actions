@@ -59,22 +59,25 @@ install_binary() {
 }
 
 run_gate() {
-	local name=$1 expected=$2 tag_set=${3:-yes}
+	local name=$1 expected=$2 tag_set=${3:-yes} check_version=${4:-true}
 	local dir="${work}/${name}"
-	set +e
+	local -a unsets=() assigns=()
 	if [ "${tag_set}" = yes ]; then
-		(
-			cd "${dir}" || exit 1
-			PATH="${work}/bin:${PATH}" MOCK_PREFIX="${work}/${name}-prefix" \
-				GITHUB_REF_NAME="$(cat "${dir}/tag")" bash "${gate}"
-		) >"${work}/${name}.stdout" 2>"${work}/${name}.stderr"
+		assigns+=(GITHUB_REF_NAME="$(cat "${dir}/tag")")
 	else
-		(
-			cd "${dir}" || exit 1
-			PATH="${work}/bin:${PATH}" MOCK_PREFIX="${work}/${name}-prefix" \
-				env -u GITHUB_REF_NAME bash "${gate}"
-		) >"${work}/${name}.stdout" 2>"${work}/${name}.stderr"
+		unsets+=(-u GITHUB_REF_NAME)
 	fi
+	if [ "${check_version}" = missing ]; then
+		unsets+=(-u CHECK_VERSION)
+	else
+		assigns+=(CHECK_VERSION="${check_version}")
+	fi
+	set +e
+	(
+		cd "${dir}" || exit 1
+		env "${unsets[@]}" "${assigns[@]}" PATH="${work}/bin:${PATH}" \
+			MOCK_PREFIX="${work}/${name}-prefix" bash "${gate}"
+	) >"${work}/${name}.stdout" 2>"${work}/${name}.stderr"
 	local status=$?
 	set -e
 	if [ "${expected}" = ok ]; then
@@ -138,5 +141,18 @@ run_gate empty-tag fail
 make_case unset-tag 1.2.3 tool 1.2.3
 install_binary unset-tag 1 "tool 1.2.3"
 run_gate unset-tag fail no
+
+# The opt-in guard skips the new checks for missing or false check-version.
+make_case opt-out-wrong 1.2.4 tool v1.2.3
+install_binary opt-out-wrong 1 "tool 1.2.4" 7
+run_gate opt-out-wrong ok yes false
+
+make_case opt-out-missing-tag 1.2.4 tool ""
+install_binary opt-out-missing-tag 1 "tool 1.2.4" 7
+run_gate opt-out-missing-tag ok no false
+
+make_case missing-opt-in 1.2.4 tool v1.2.3
+install_binary missing-opt-in 1 "tool 1.2.4" 7
+run_gate missing-opt-in ok yes missing
 
 echo 'check-cask version: ok'

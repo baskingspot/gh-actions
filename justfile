@@ -37,6 +37,7 @@ test:
     scripts/test-blocked-summary.sh
     scripts/test-check-cask-version.sh
     scripts/test-maintain-head.sh
+    scripts/test-release-plan.sh
     scripts/test-package.sh
     scripts/test-release-notes.sh
     scripts/test-setup-zig.sh

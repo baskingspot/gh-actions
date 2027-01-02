@@ -35,6 +35,8 @@ name: release
 #
 # release.yaml has `binary`, and optionally `platforms`, a list from linux-x64,
 # linux-arm64, macos-arm64, and windows-x64. The default is the first three.
+# `check-version: true` makes check-cask compare the installed binary's
+# `--version` with the tag and the cask version; the default is false.
 # Windows ships as a zip and nothing else. Another channel is another job after
 # `publish`. The caller needs
 # APP_PRIVATE_KEY and the variable APP_CLIENT_ID: both are org values that a
@@ -70,6 +72,7 @@ jobs:
     outputs:
       binary: ${{ steps.plan.outputs.binary }}
       matrix: ${{ steps.plan.outputs.matrix }}
+      check_version: ${{ steps.plan.outputs.check_version }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -82,8 +85,13 @@ jobs:
           set -euo pipefail
           config=$(yq -o=json '.' .github/release.yaml)
           binary=$(jq -er '.binary | select(type == "string")' <<< "${config}")
-          jq -e '[keys[]] | unique - ["binary", "platforms", "requires"] | length == 0' <<< "${config}" > /dev/null \
+          jq -e '[keys[]] | unique - ["binary", "platforms", "requires", "check-version"] | length == 0' <<< "${config}" > /dev/null \
             || { echo "release.yaml has an unknown top-level key" >&2; exit 1; }
+          if ! jq -e '(has("check-version") | not) or (."check-version" | type) == "boolean"' <<< "${config}" > /dev/null; then
+            echo "release.yaml check-version must be true or false" >&2
+            exit 1
+          fi
+          check_version=$(jq -r '."check-version" // false' <<< "${config}")
           matrix=$(jq -c '
             {"linux-x64": "x86_64-linux-musl", "linux-arm64": "aarch64-linux-musl",
              "macos-arm64": "aarch64-macos", "windows-x64": "x86_64-windows"} as $triples
@@ -92,8 +100,11 @@ jobs:
             | [ $platforms[] | . as $p
                 | if $triples[$p] == null then error("unknown platform: " + $p) else {asset: $p, target: $triples[$p]} end ]
           ' <<< "${config}")
-          echo "binary=${binary}" >> "${GITHUB_OUTPUT}"
-          echo "matrix=${matrix}" >> "${GITHUB_OUTPUT}"
+          {
+            echo "binary=${binary}"
+            echo "matrix=${matrix}"
+            echo "check_version=${check_version}"
+          } >> "${GITHUB_OUTPUT}"
           jq -r '.[] | "\(.asset) from \(.target)"' <<< "${matrix}"
       - name: Check the cask description
         # The cask description is the repo's About text, and Homebrew rejects
@@ -249,7 +260,7 @@ jobs:
           REPO: ${{ github.repository }}
 
   check-cask:
-    needs: publish
+    needs: [plan, publish]
     name: cask on ${{ matrix.runner }}
     runs-on: ${{ matrix.runner }}
     permissions:
@@ -283,40 +294,49 @@ jobs:
             brew audit --cask "baskingspot/check/$(basename "${cask}" .rb)"
           done
       - name: Install the cask and run the program
+        env:
+          CHECK_VERSION: ${{ needs.plan.outputs.check_version }}
         run: |
           set -euo pipefail
-          ref=${GITHUB_REF_NAME:-}
-          if [ -z "${ref}" ]; then
-            echo "check-cask: GITHUB_REF_NAME is required" >&2
-            exit 1
+          check_version=${CHECK_VERSION:-false}
+          if [ "${check_version}" = true ]; then
+            ref=${GITHUB_REF_NAME:-}
+            if [ -z "${ref}" ]; then
+              echo "check-cask: GITHUB_REF_NAME is required" >&2
+              exit 1
+            fi
+            tag_version=${ref#v}
           fi
-          tag_version=${ref#v}
           for cask in cask/*.rb; do
             name=$(basename "${cask}" .rb)
             brew install --cask "baskingspot/check/${name}"
             # The binary stanza names the program, as folder/program.
             binary=$(sed -n 's|^ *binary ".*/\(.*\)"$|\1|p' "${cask}" | head -n 1)
-            cask_version=$(sed -n 's|^  version "\([^"]*\)"$|\1|p' "${cask}" | head -n 1)
-            if [ -z "${binary}" ] || [ -z "${tag_version}" ] || [ -z "${cask_version}" ]; then
-              echo "${cask}: missing binary, tag, or cask version" >&2
-              exit 1
-            fi
-            if [ "${cask_version}" != "${tag_version}" ]; then
-              echo "${cask}: cask version ${cask_version} does not match tag ${ref}" >&2
-              exit 1
+            if [ "${check_version}" = true ]; then
+              cask_version=$(sed -n 's|^  version "\([^"]*\)"$|\1|p' "${cask}" | head -n 1)
+              if [ -z "${binary}" ] || [ -z "${tag_version}" ] || [ -z "${cask_version}" ]; then
+                echo "${cask}: missing binary, tag, or cask version" >&2
+                exit 1
+              fi
+              if [ "${cask_version}" != "${tag_version}" ]; then
+                echo "${cask}: cask version ${cask_version} does not match tag ${ref}" >&2
+                exit 1
+              fi
             fi
             path="$(brew --prefix)/bin/${binary}"
             test -x "${path}"
             "${path}" --help > /dev/null
-            # ziglint prints --version to stderr; compare both streams.
-            expected="${binary} ${tag_version}"
-            if ! actual=$("${path}" --version 2>&1); then
-              echo "${path}: --version failed" >&2
-              exit 1
-            fi
-            if [ "${actual}" != "${expected}" ]; then
-              echo "${path}: --version printed '${actual}', expected '${expected}'" >&2
-              exit 1
+            if [ "${check_version}" = true ]; then
+              # ziglint prints --version to stderr; compare both streams.
+              expected="${binary} ${tag_version}"
+              if ! actual=$("${path}" --version 2>&1); then
+                echo "${path}: --version failed" >&2
+                exit 1
+              fi
+              if [ "${actual}" != "${expected}" ]; then
+                echo "${path}: --version printed '${actual}', expected '${expected}'" >&2
+                exit 1
+              fi
             fi
             if [ "$(uname)" = Darwin ]; then
               # The postflight step must have removed the quarantine flag.
