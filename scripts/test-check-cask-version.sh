@@ -14,13 +14,17 @@ fail() {
 
 workflow=${root}/.github/workflows/release.yml
 gate=${work}/gate.sh
-yq -r '.jobs.check-cask.steps[] | select(.name == "Check the installed version") | .run' "${workflow}" >"${gate}"
-[[ -s ${gate} ]] || fail "missing check-cask version step"
+yq -r '.jobs.check-cask.steps[] | select(.name == "Install the cask and run the program") | .run' "${workflow}" >"${gate}"
+[[ -s ${gate} ]] || fail "missing install-cask step"
 
 mkdir -p "${work}/bin"
 cat >"${work}/bin/brew" <<'EOF'
 #!/usr/bin/env bash
-printf '%s\n' "${MOCK_PREFIX}"
+case "${1:-}" in
+install) exit 0 ;;
+--prefix) printf '%s\n' "${MOCK_PREFIX}" ;;
+*) exit 1 ;;
+esac
 EOF
 chmod +x "${work}/bin/brew"
 
@@ -47,6 +51,7 @@ install_binary() {
 	local path="${work}/${name}-prefix/bin/tool"
 	{
 		printf '#!/usr/bin/env bash\n'
+		printf "if [ \"\${1:-}\" = --help ]; then exit 0; fi\n"
 		printf "printf '%%s\\\\n' '%s' >&%s\n" "${output}" "${stream}"
 		printf 'exit %s\n' "${status}"
 	} >"${path}"
