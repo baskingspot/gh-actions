@@ -35,6 +35,7 @@ fmt:
 test:
     scripts/test-pin-images.sh
     scripts/test-blocked-summary.sh
+    scripts/test-check-cask-version.sh
     scripts/test-maintain-head.sh
     scripts/test-package.sh
     scripts/test-release-notes.sh

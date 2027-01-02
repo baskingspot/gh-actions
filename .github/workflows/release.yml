@@ -300,6 +300,41 @@ jobs:
               fi
             fi
           done
+      - name: Check the installed version
+        # ziglint prints --version to stderr; compare both streams. The tag
+        # and the rendered cask must name the same version as the binary.
+        env:
+          GITHUB_REF_NAME: ${{ github.ref_name }}
+        run: |
+          set -euo pipefail
+          ref=${GITHUB_REF_NAME:-}
+          if [ -z "${ref}" ]; then
+            echo "check-cask: GITHUB_REF_NAME is required" >&2
+            exit 1
+          fi
+          tag_version=${ref#v}
+          for cask in cask/*.rb; do
+            binary=$(sed -n 's|^ *binary ".*/\(.*\)"$|\1|p' "${cask}" | head -n 1)
+            cask_version=$(sed -n 's|^  version "\([^"]*\)"$|\1|p' "${cask}" | head -n 1)
+            if [ -z "${binary}" ] || [ -z "${tag_version}" ] || [ -z "${cask_version}" ]; then
+              echo "${cask}: missing binary, tag, or cask version" >&2
+              exit 1
+            fi
+            if [ "${cask_version}" != "${tag_version}" ]; then
+              echo "${cask}: cask version ${cask_version} does not match tag ${ref}" >&2
+              exit 1
+            fi
+            path="$(brew --prefix)/bin/${binary}"
+            expected="${binary} ${tag_version}"
+            if ! actual=$("${path}" --version 2>&1); then
+              echo "${path}: --version failed" >&2
+              exit 1
+            fi
+            if [ "${actual}" != "${expected}" ]; then
+              echo "${path}: --version printed '${actual}', expected '${expected}'" >&2
+              exit 1
+            fi
+          done
 
   tap:
     needs: [publish, check-cask]
